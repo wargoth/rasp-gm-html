@@ -34,7 +34,7 @@ var infoArray = [];
 var taskMarkerArray = [];
 var BGAMarkerArray = [];
 var airspaceArray = [];
-var ASstring;
+var airspaceInfoWindow = null;
 var Event;
 
 var paramWindow = null;
@@ -278,20 +278,11 @@ function initIt()
 
 	addSndMarkers();
 
-	// Install airspaces
-	var airspaceOpts = {
-		map:		  null,	// Don't specify map yet - done when AS is switched on
-		preserveViewport: true,
-		zIndex:		  1000
-	};
-
-	url = location.href;
-	head = url.slice(0, url.lastIndexOf('/'))
+	// Install airspaces (Google Maps Data layer with GeoJSON)
 	var airspacetype = document.getElementById("airspace");
 	for(i = 0; i < airspacetype.length; i++){
 		airspacetype[i].checked = false;	// Clear Airspace checkboxes
-		ASstring = head + "/class_" + airspacetype[i].value + ".kmz" ;
-		airspaceArray[i] = new google.maps.KmlLayer(ASstring, airspaceOpts);
+		airspaceArray[i] = createAirspaceLayer("class_" + airspacetype[i].value + ".geojson");
 	}
 
 	// Wait till tiles loaded, then doChange()
@@ -1300,6 +1291,101 @@ function loadImage(dirn)
 
 var imgFragment = null;
 
+
+function kmlColorToCss(kmlColor)
+{
+	if(typeof kmlColor !== "string" || !/^[0-9a-fA-F]{8}$/.test(kmlColor)){
+		return { color: "#0000ff", opacity: 0.5 };
+	}
+	var a = parseInt(kmlColor.slice(0, 2), 16) / 255;
+	var b = kmlColor.slice(2, 4);
+	var g = kmlColor.slice(4, 6);
+	var r = kmlColor.slice(6, 8);
+	return { color: "#" + r + g + b, opacity: a };
+}
+
+function escapeHtml(str)
+{
+	return String(str)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
+function createAirspaceLayer(geojsonUrl)
+{
+	var dataLayer = new google.maps.Data();
+	var loaded = false;
+	var loading = false;
+	var visible = false;
+	var pendingMap = null;
+
+	dataLayer.setStyle(function(feature) {
+		var line = kmlColorToCss(feature.getProperty("lineColor"));
+		var poly = kmlColorToCss(feature.getProperty("polyColor"));
+		return {
+			strokeColor:   line.color,
+			strokeOpacity: line.opacity,
+			strokeWeight:  1.5,
+			fillColor:     poly.color,
+			fillOpacity:   poly.opacity,
+			zIndex:        1000
+		};
+	});
+
+	dataLayer.addListener("click", function(event) {
+		var name = escapeHtml(event.feature.getProperty("name") || "");
+		var desc = event.feature.getProperty("description") || "";
+		var content = "<div><b>" + name + "</b></div>" + desc;
+		if(!airspaceInfoWindow){
+			airspaceInfoWindow = new google.maps.InfoWindow();
+			infoArray.push(airspaceInfoWindow);
+		}
+		else if(infoArray.indexOf(airspaceInfoWindow) === -1){
+			infoArray.push(airspaceInfoWindow);
+		}
+		airspaceInfoWindow.setContent(content);
+		airspaceInfoWindow.setPosition(event.latLng);
+		airspaceInfoWindow.open(dataLayer.getMap() || map);
+	});
+
+	return {
+		setMap: function(targetMap) {
+			visible = (targetMap !== null);
+			pendingMap = targetMap;
+			if(visible && !loaded && !loading){
+				loading = true;
+				var xhr = new XMLHttpRequest();
+				xhr.open("GET", geojsonUrl, true);
+				xhr.onreadystatechange = function() {
+					if(xhr.readyState !== 4){
+						return;
+					}
+					loading = false;
+					if(xhr.status >= 200 && xhr.status < 300){
+						try {
+							var geojson = JSON.parse(xhr.responseText);
+							dataLayer.addGeoJson(geojson);
+							loaded = true;
+							if(visible){
+								dataLayer.setMap(pendingMap);
+							}
+						}
+						catch (e) {
+							// Keep loaded = false so toggling allows retry
+						}
+					}
+				};
+				xhr.send(null);
+			}
+			else {
+				dataLayer.setMap(targetMap);
+			}
+		}
+	};
+}
 
 function doAirspace()
 {
